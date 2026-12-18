@@ -162,7 +162,7 @@ class PaystackUtilityTests(TestCase):
         self.assertEqual(arrears, 2)
 
 
-@override_settings(PAYSTACK_SECRET_KEY='sk_test_example')
+@override_settings(PAYMENT_GATEWAY='paystack', PAYSTACK_SECRET_KEY='sk_test_example')
 class PaystackPaymentTests(TestCase):
     def setUp(self):
         from rest_framework.test import APIClient
@@ -307,3 +307,147 @@ class PaystackPaymentTests(TestCase):
         self.assertEqual(response.status_code, 400)
         response = self.client.get(f'/api/v1/payment/local-test/{uuid4()}/')
         self.assertEqual(response.status_code, 404)
+
+
+@override_settings(
+    DEBUG=True, PAYMENT_GATEWAY='firstchekout',
+    FIRSTCHEKOUT_ENABLED=True, FIRSTCHEKOUT_ENVIRONMENT='sandbox',
+    FIRSTCHEKOUT_MERCHANT_ID='test-merchant', FIRSTCHEKOUT_PUBLIC_KEY='sb-pk-test',
+    FIRSTCHEKOUT_SECRET_KEY='sb-sk-test', FIRSTCHEKOUT_CLIENT_ID='test-client',
+    FIRSTCHEKOUT_CLIENT_SECRET='test-secret',
+)
+class FirstChekoutPaymentTests(TestCase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.client = APIClient()
+        self.user = User.objects.create_user(email='member2@example.com', password='testpass123',
+                                             first_name='Test', last_name='Member')
+        IDCard.objects.create(user=self.user, id_number='LYA7654321')
+        self.donation = {'name': 'Donor', 'email': 'donor@example.com',
+                         'amount': '1200.50', 'redirect_url': 'https://example.com/payment'}
+
+    def mock_response(self, payload):
+        response = Mock(status_code=200)
+        response.json.return_value = payload
+        return response
+
+    @patch('api.utils.payment.firstchekout.requests.post')
+    def test_checkout_uses_naira_and_server_credentials(self, post):
+        post.side_effect = [
+            self.mock_response({'isSuccess': True, 'value': {'access_token': 'mock-token'}}),
+            self.mock_response({'status': 'OK', 'data': {'transactionReference': 'TX-MOCK1',
+                'paymentUrl': 'https://paymentcheckoutui.azurewebsites.net/?code=test'}}),
+        ]
+        response = self.client.post('/api/v1/initiate/donation', self.donation, format='json')
+        self.assertEqual(response.status_code, 200)
+        transaction = Transaction.objects.get()
+        self.assertEqual(transaction.payment_gateway, 'firstchekout')
+        self.assertEqual(transaction.response['firstchekout_reference'], 'TX-MOCK1')
+        self.assertTrue(transaction.response['is_test'])
+        self.assertIsNone(transaction.user)
+        token_call, checkout_call = post.call_args_list
+        self.assertTrue(token_call.args[0].endswith('/identityserver/api/v2/Authenticate/token'))
+        self.assertEqual(token_call.kwargs['data']['grant_type'], 'client_credentials')
+        self.assertTrue(checkout_call.args[0].endswith('/apigateway/api/v1/transactions/paymentLink'))
+        self.assertFalse(checkout_call.kwargs['allow_redirects'])
+        payload = checkout_call.kwargs['json']
+        self.assertEqual(payload['Amount'], 1200.50)
+        self.assertEqual(payload['currency'], 'NGN')
+        self.assertEqual(payload['paymentReference'], str(transaction.id))
+        self.assertEqual(payload['Purpose'], 'YMCA Lagos - Donation')
+        self.assertEqual(response.data['data']['payment_gateway'], 'firstchekout')
+
+    @override_settings(FIRSTCHEKOUT_ENABLED=False)
+    def test_disabled_gateway_does_not_create_payment(self):
+        response = self.client.post('/api/v1/initiate/donation', self.donation, format='json')
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(Transaction.objects.exists())
+
+    @override_settings(DEBUG=False)
+    def test_sandbox_cannot_be_used_in_production(self):
+        response = self.client.post('/api/v1/initiate/donation', self.donation, format='json', secure=True)
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(Transaction.objects.exists())
+
+    def pending(self, transaction_type='ID'):
+        return Transaction.objects.create(user=self.user if transaction_type != 'DONATION' else None,
+            amount=5500, transaction_type=transaction_type, payment_gateway='firstchekout',
+            response={'charged_years': 2, 'firstchekout_reference': 'TX-MOCK1',
+                      'firstchekout_environment': 'sandbox', 'currency': 'NGN'})
+
+    def verified(self, transaction, **overrides):
+        return {'merchantId': 'test-merchant', 'transactionReference': 'TX-MOCK1',
+                'paymentReference': str(transaction.id), 'amount': '5500.00',
+                'currency': 'NGN', 'status': 'SUCCESS', **overrides}
+
+    @patch('api.utils.payment.firstchekout.FirstChekout.query')
+    def test_membership_verification_is_idempotent_and_routes_by_gateway(self, query):
+        from api.utils.payment.firstchekout import FirstChekout
+        transaction = self.pending()
+        query.return_value = self.verified(transaction)
+        response = self.client.post('/api/v1/payment/verify', {'reference': str(transaction.id)}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.membership_expiry, FirstChekout.expiry_after_payment(2))
+        transaction.refresh_from_db()
+        self.assertEqual(transaction.status, 'success')
+        with patch.object(FirstChekout, 'apply_payment_success') as apply:
+            self.assertEqual(FirstChekout.validate_payment(str(transaction.id)).status_code, 200)
+            apply.assert_not_called()
+
+    @patch('api.utils.payment.firstchekout.FirstChekout.query')
+    def test_donation_success_does_not_create_membership_card(self, query):
+        transaction = self.pending('DONATION')
+        query.return_value = self.verified(transaction)
+        response = self.client.post('/api/v1/payment/verify', {'reference': str(transaction.id)}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(IDCard.objects.count(), 1)
+        transaction.refresh_from_db()
+        self.assertEqual(transaction.status, 'success')
+
+    @patch('api.utils.payment.firstchekout.FirstChekout.query')
+    def test_verification_rejects_mismatches_and_pending(self, query):
+        transaction = self.pending()
+        for overrides in [{'amount': '1'}, {'currency': 'USD'}, {'currency': None},
+                          {'merchantId': 'wrong'}, {'transactionReference': 'TX-WRONG'},
+                          {'paymentReference': str(uuid4())}, {'status': 'PENDING'}]:
+            with self.subTest(overrides=overrides):
+                query.return_value = self.verified(transaction, **overrides)
+                response = self.client.post('/api/v1/payment/verify', {'reference': str(transaction.id)}, format='json')
+                self.assertEqual(response.status_code, 400)
+                transaction.refresh_from_db()
+                self.assertEqual(transaction.status, 'pending')
+
+    @patch('api.utils.payment.firstchekout.FirstChekout.query')
+    def test_webhook_signature_and_requery(self, query):
+        import hashlib
+        import hmac
+        import json
+        transaction = self.pending()
+        query.return_value = self.verified(transaction, status='PENDING')
+        body = json.dumps({'PaymentReference': str(transaction.id), 'TransactionReference': 'TX-MOCK1',
+                           'Status': 'SUCCESS'})
+        url = '/api/v1/payment/firstchekout/webhook'
+        response = self.client.post(url, body, content_type='application/json')
+        self.assertEqual(response.status_code, 401)
+        query.assert_not_called()
+        signature = hmac.new(b'sb-sk-test', body.encode(), hashlib.sha512).hexdigest()
+        response = self.client.post(url, body, content_type='application/json',
+                                    HTTP_X_FIRSTCHEKOUT_SIGNATURE=signature)
+        self.assertEqual(response.status_code, 400)
+        query.assert_called_once_with('TX-MOCK1')
+        transaction.refresh_from_db()
+        self.assertEqual(transaction.status, 'pending')
+
+    @patch('api.utils.payment.firstchekout.requests.get')
+    @patch('api.utils.payment.firstchekout.requests.post')
+    def test_requery_has_merchant_authentication(self, post, get):
+        from api.utils.payment.firstchekout import FirstChekout
+        transaction = self.pending()
+        post.return_value = self.mock_response({'isSuccess': True, 'value': {'access_token': 'mock-token'}})
+        get.return_value = self.mock_response({'status': 'OK', 'data': self.verified(transaction)})
+        self.assertEqual(FirstChekout.validate_payment(str(transaction.id)).status_code, 200)
+        self.assertTrue(get.call_args.args[0].endswith('/transactions/referenceId/TX-MOCK1'))
+        self.assertEqual(get.call_args.kwargs['headers']['Merchant-Id'], 'test-merchant')
+        self.assertEqual(get.call_args.kwargs['headers']['Secret-Key'], 'sb-sk-test')
+        self.assertFalse(get.call_args.kwargs['allow_redirects'])

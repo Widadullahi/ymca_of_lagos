@@ -4,7 +4,9 @@ from rest_framework.throttling import AnonRateThrottle
 from django.conf import settings
 import hashlib
 import hmac
+from uuid import UUID
 from api.utils.payment.paystack import Paystack
+from api.utils.payment.firstchekout import FirstChekout
 from api.serializers.donation import DonationInitiateSerializer
 from api.utils.response.response_format import success_response, bad_request_response
 from account.models import IDCard, User
@@ -13,6 +15,21 @@ from api.utils.permissions import IsAppAdmin
 from django.db.models import Q, Sum
 from django.core.paginator import Paginator
 import datetime
+
+
+def active_gateway():
+    return {'firstchekout': FirstChekout, 'paystack': Paystack}.get(settings.PAYMENT_GATEWAY)
+
+
+def verify_payment(reference):
+    try:
+        payment = Transaction.objects.only('payment_gateway').get(id=UUID(str(reference)))
+    except (ValueError, TypeError, Transaction.DoesNotExist):
+        return bad_request_response(message='Transaction not found.')
+    gateway = {'firstchekout': FirstChekout, 'paystack': Paystack}.get(payment.payment_gateway)
+    if gateway is None:
+        return bad_request_response(message='This payment provider is no longer available.')
+    return gateway.validate_payment(reference)
 
 
 class PaymentVerificationThrottle(AnonRateThrottle):
@@ -55,7 +72,10 @@ class ActivateMembershipView(generics.GenericAPIView):
             return bad_request_response(
                 message='Redirect URL is required',
             )
-        return Paystack.charge_user(request, request.user.id, transaction_type='ID')
+        gateway = active_gateway()
+        if gateway is None:
+            return bad_request_response(message='Online payments are not configured yet.', status_code=503)
+        return gateway.charge_user(request, request.user.id, transaction_type='ID')
 
 
 class RenewMembershipView(generics.GenericAPIView):
@@ -67,7 +87,10 @@ class RenewMembershipView(generics.GenericAPIView):
             return bad_request_response(
                 message='Redirect URL is required',
             )
-        return Paystack.charge_user(request, request.user.id, transaction_type='RENEWAL')
+        gateway = active_gateway()
+        if gateway is None:
+            return bad_request_response(message='Online payments are not configured yet.', status_code=503)
+        return gateway.charge_user(request, request.user.id, transaction_type='RENEWAL')
 
 
 class VerifyPaymentView(generics.GenericAPIView):
@@ -80,7 +103,7 @@ class VerifyPaymentView(generics.GenericAPIView):
             return bad_request_response(
                 message='Payment reference is required',
             )
-        return Paystack.validate_payment(reference)
+        return verify_payment(reference)
 
 
 class InitiateDonationView(generics.GenericAPIView):
@@ -92,7 +115,10 @@ class InitiateDonationView(generics.GenericAPIView):
         if not serializer.is_valid():
             return bad_request_response(message=serializer.errors)
         
-        return Paystack.charge_user_for_donation(
+        gateway = active_gateway()
+        if gateway is None:
+            return bad_request_response(message='Online payments are not configured yet.', status_code=503)
+        return gateway.charge_user_for_donation(
             request,
             amount=serializer.validated_data['amount'],
             name=serializer.validated_data['name'],
@@ -110,6 +136,29 @@ class PaystackWebhookView(generics.GenericAPIView):
         if not settings.PAYSTACK_SECRET_KEY or not hmac.compare_digest(signature, expected):
             return bad_request_response(message='Invalid webhook signature', status_code=401)
         return Paystack.process_webhook(request.data)
+
+
+class FirstChekoutWebhookView(generics.GenericAPIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request, *args, **kwargs):
+        secret = settings.FIRSTCHEKOUT_SECRET_KEY
+        signature = request.headers.get('X-FirstChekout-Signature', '')
+        if not secret or not signature.isascii():
+            return bad_request_response(message='Invalid webhook signature', status_code=401)
+        expected = hmac.new(secret.encode('utf-8'), request.body, hashlib.sha512).hexdigest()
+        if not hmac.compare_digest(signature.lower(), expected):
+            return bad_request_response(message='Invalid webhook signature', status_code=401)
+        payload = request.data
+        if not isinstance(payload, dict):
+            return bad_request_response(message='Invalid payment notification')
+        reference = payload.get('PaymentReference')
+        provider_reference = payload.get('TransactionReference')
+        if not reference or not FirstChekout.valid_gateway_reference(provider_reference):
+            return bad_request_response(message='Payment reference is required')
+        # Signed notifications trigger a server-side requery, never direct fulfillment.
+        return FirstChekout.validate_payment(reference, webhook_reference=provider_reference)
 
 
 class TotalMembersCountView(generics.GenericAPIView):
