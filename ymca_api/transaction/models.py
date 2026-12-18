@@ -13,6 +13,7 @@ class Transaction(models.Model):
         ('failed', 'failed'),
     )
     PAYMENT_GATEWAY_CHOICES = (
+        ('firstchekout', 'FirstChekOut'),
         ('paystack', 'Paystack'),
         ('stripe', 'Stripe'),
         ('flutterwave', 'Flutterwave'),

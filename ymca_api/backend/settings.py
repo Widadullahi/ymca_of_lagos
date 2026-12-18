@@ -264,6 +264,16 @@ DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER)
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
 RESEND_API_URL = os.getenv("RESEND_API_URL", "https://api.resend.com/emails")
 
+# New payments use FirstChekOut; legacy Paystack verification remains available.
+PAYMENT_GATEWAY = os.getenv("PAYMENT_GATEWAY", "firstchekout").strip().lower()
+FIRSTCHEKOUT_ENABLED = env_bool("FIRSTCHEKOUT_ENABLED", False)
+FIRSTCHEKOUT_ENVIRONMENT = os.getenv("FIRSTCHEKOUT_ENVIRONMENT", "sandbox").strip().lower()
+FIRSTCHEKOUT_MERCHANT_ID = os.getenv("FIRSTCHEKOUT_MERCHANT_ID", "").strip()
+FIRSTCHEKOUT_PUBLIC_KEY = os.getenv("FIRSTCHEKOUT_PUBLIC_KEY", "").strip()
+FIRSTCHEKOUT_SECRET_KEY = os.getenv("FIRSTCHEKOUT_SECRET_KEY", "").strip()
+FIRSTCHEKOUT_CLIENT_ID = os.getenv("FIRSTCHEKOUT_CLIENT_ID", "").strip()
+FIRSTCHEKOUT_CLIENT_SECRET = os.getenv("FIRSTCHEKOUT_CLIENT_SECRET", "").strip()
+
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
 PAYSTACK_PUBLIC_KEY = os.getenv("PAYSTACK_PUBLIC_KEY", "")
 

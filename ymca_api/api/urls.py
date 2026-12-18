@@ -13,6 +13,7 @@ from api.views.transaction import (
     StartMembershipDemoView,
     VerifyPaymentView,
     PaystackWebhookView,
+    FirstChekoutWebhookView,
     InitiateDonationView,
     AdminDonationsView,
 )
@@ -69,6 +70,7 @@ urlpatterns = [
     path('membership/renewal', RenewMembershipView.as_view(), name='RenewMembershipView'),
     path('payment/verify', VerifyPaymentView.as_view(), name='VerifyPaymentView'),
     path('payment/webhook', PaystackWebhookView.as_view(), name='PaystackWebhookView'),
+    path('payment/firstchekout/webhook', FirstChekoutWebhookView.as_view(), name='FirstChekoutWebhookView'),
     path('initiate/donation', InitiateDonationView.as_view(), name='InitiateDonationView'),
     path('admin/donations/', AdminDonationsView.as_view(), name='admin-donations'),
     path('total-members-count', TotalMembersCountView.as_view(), name='TotalMembersCountView'),
