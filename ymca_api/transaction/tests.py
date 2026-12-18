@@ -165,6 +165,8 @@ class PaystackUtilityTests(TestCase):
 @override_settings(PAYMENT_GATEWAY='paystack', PAYSTACK_SECRET_KEY='sk_test_example')
 class PaystackPaymentTests(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+        cache.clear()  # Isolate DRF throttling state between tests; leave production limits intact.
         from rest_framework.test import APIClient
         self.client = APIClient()
         self.user = User.objects.create_user(email='member@example.com', password='testpass123', first_name='Test', last_name='Member')
@@ -318,6 +320,8 @@ class PaystackPaymentTests(TestCase):
 )
 class FirstChekoutPaymentTests(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+        cache.clear()  # Each test gets a fresh throttle counter.
         from rest_framework.test import APIClient
         self.client = APIClient()
         self.user = User.objects.create_user(email='member2@example.com', password='testpass123',

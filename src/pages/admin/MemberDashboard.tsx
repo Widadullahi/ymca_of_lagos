@@ -45,7 +45,7 @@ const MemberDashboard: React.FC = () => {
     );
   }
 
-  const stats = [
+  const stats: { label: string; value: number | null; note: string; mark: string }[] = [
     { label: 'Total Members', value: memberMainStats.total, note: 'Live totals are not available yet', mark: 'TM' },
     { label: 'Active', value: memberMainStats.active, note: 'Live totals are not available yet', mark: 'AC' },
     { label: 'Expired', value: memberMainStats.inactive, note: 'Live totals are not available yet', mark: 'EX' },
