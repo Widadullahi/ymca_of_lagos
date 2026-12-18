@@ -451,3 +451,52 @@ class FirstChekoutPaymentTests(TestCase):
         self.assertEqual(get.call_args.kwargs['headers']['Merchant-Id'], 'test-merchant')
         self.assertEqual(get.call_args.kwargs['headers']['Secret-Key'], 'sb-sk-test')
         self.assertFalse(get.call_args.kwargs['allow_redirects'])
+
+
+@override_settings(
+    DEBUG=True, PAYMENT_GATEWAY='firstchekout',
+    FIRSTCHEKOUT_ENABLED=True, FIRSTCHEKOUT_ENVIRONMENT='sandbox',
+    FIRSTCHEKOUT_MERCHANT_ID='test-merchant', FIRSTCHEKOUT_PUBLIC_KEY='sb-pk-test',
+    FIRSTCHEKOUT_SECRET_KEY='sb-sk-test', FIRSTCHEKOUT_CLIENT_ID='test-client',
+    FIRSTCHEKOUT_CLIENT_SECRET='test-secret',
+)
+class FirstChekoutSandboxDiagnosticTests(TestCase):
+    @patch('api.utils.payment.firstchekout.FirstChekout.query')
+    @patch('api.utils.payment.firstchekout.FirstChekout.authorization')
+    def test_auth_check_creates_no_transaction_and_does_not_print_credentials(self, auth, query):
+        from django.core.management import call_command
+        from io import StringIO
+        auth.return_value = {'Authorization': 'Bearer private-token'}
+        output = StringIO()
+        call_command('check_firstchekout_sandbox', stdout=output)
+        self.assertIn('authentication succeeded', output.getvalue())
+        self.assertNotIn('private-token', output.getvalue())
+        self.assertNotIn('test-secret', output.getvalue())
+        self.assertFalse(Transaction.objects.exists())
+        query.assert_not_called()
+
+    @patch('api.utils.payment.firstchekout.FirstChekout.query')
+    @patch('api.utils.payment.firstchekout.FirstChekout.authorization')
+    def test_query_checks_currency_and_merchant_without_fulfilling(self, auth, query):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from io import StringIO
+        query.return_value = {'merchantId': 'test-merchant', 'transactionReference': 'TX-TEST',
+                              'currency': 'NGN', 'status': 'PENDING', 'amount': '100.00'}
+        output = StringIO()
+        call_command('check_firstchekout_sandbox', transaction_reference='TX-TEST', stdout=output)
+        self.assertIn('Currency: NGN', output.getvalue())
+        self.assertFalse(Transaction.objects.exists())
+        for change in [{'currency': None}, {'currency': 'USD'}, {'merchantId': 'other'}]:
+            query.return_value.update(change)
+            with self.assertRaises(CommandError):
+                call_command('check_firstchekout_sandbox', transaction_reference='TX-TEST', stdout=StringIO())
+
+    @override_settings(FIRSTCHEKOUT_ENVIRONMENT='live', DEBUG=False)
+    @patch('api.utils.payment.firstchekout.FirstChekout.authorization')
+    def test_command_refuses_live_environment(self, auth):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        with self.assertRaises(CommandError):
+            call_command('check_firstchekout_sandbox')
+        auth.assert_not_called()

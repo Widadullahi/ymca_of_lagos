@@ -21,6 +21,34 @@ FIRSTCHEKOUT_CLIENT_SECRET=
 
 The checkout is disabled by default. To test in a **separate local/test database**, set `DJANGO_DEBUG=true`, supply sandbox credentials and set `FIRSTCHEKOUT_ENABLED=true`. Sandbox transactions are blocked when Django DEBUG is false. Never use sandbox credentials or test transactions on your real membership database.
 
+### First connection check (Windows PowerShell)
+
+Use a fresh checkout of the FirstChekOut branch and a new sandbox database. From the repository root, copy `.env.example` to `.env` only if the file does not already exist. Add your sandbox credentials, plus:
+
+```dotenv
+DJANGO_DEBUG=true
+DJANGO_DATABASE_PATH=sandbox.sqlite3
+FIRSTCHEKOUT_ENABLED=true
+FIRSTCHEKOUT_ENVIRONMENT=sandbox
+```
+
+Keep the existing production database out of the sandbox environment. With Python 3.12 installed, run from the root:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r ymca_api\requirements.txt
+cd ymca_api
+..\.venv\Scripts\python.exe manage.py check_firstchekout_sandbox
+```
+
+The check only requests a sandbox OAuth token, without printing the token or changing the database. If the authenticated check succeeds, run migrations on the **new sandbox database**, start Django, install frontend dependencies with `npm ci --ignore-scripts` in the root, and start Vite with `npm run dev`. Test a donation through the app. You can inspect an existing bank-side sandbox reference without fulfilling anything:
+
+```powershell
+..\.venv\Scripts\python.exe manage.py check_firstchekout_sandbox --transaction-reference TX-YOURREFERENCE
+```
+
+The diagnostic reports the merchant/reference matches, currency, status and amount, not secrets or customer information. Only test payment cards supplied by FirstBank should be used in sandbox.
+
 Set the FirstChekOut merchant dashboard webhook URL to `https://<api-host>/api/v1/payment/firstchekout/webhook` (no trailing slash). The webhook validates the raw body using the merchant secret's HMAC-SHA512 signature; an authenticated server-side requery is required for fulfillment.
 
 Run `python manage.py migrate` in `ymca_api` after deploying the new backend. The new migration adds a FirstChekOut choice and does not alter historical transaction records.
