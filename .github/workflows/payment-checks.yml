@@ -36,7 +36,7 @@ jobs:
         working-directory: ymca_api
     env:
       DJANGO_DEBUG: 'true'
-      DJANGO_DATABASE_PATH: ${{ runner.temp }}/ymca-checks.sqlite3
+      DJANGO_DATABASE_PATH: /tmp/ymca-payment-checks.sqlite3
       FIRSTCHEKOUT_ENABLED: 'false'
       FIRSTCHEKOUT_ENVIRONMENT: sandbox
     steps:
